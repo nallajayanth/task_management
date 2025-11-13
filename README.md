@@ -156,6 +156,27 @@ flutter build web --release
 
 ### ✅ Fully Implemented & Working
 
+#### **BIOMETRIC AUTHENTICATION** (NEW)
+- Fingerprint/Face ID login support
+- Secure credential storage
+- Biometric settings page
+- "Remember me" option for automatic biometric enrollment
+- Works on Android and iOS
+
+#### **DUE DATE REMINDERS** (NEW)
+- Local push notifications
+- Scheduled 1 hour before due date
+- Works even when app is closed
+- High priority notifications with sound
+- Timezone-aware scheduling
+
+#### **TASK COMPLETION TRACKING** (NEW)
+- Mark tasks as completed/incomplete
+- Local persistence using Hive
+- Visual feedback with green checkmark
+- Filter by completion status (All/Active/Completed)
+- Completion status persists across app restarts
+
 #### CREATE Task (Add)
 - Click **+** button → Fill form (title, due date, assignee) → Click **Create**
 - **Data Saved:** id, task title, due date (ISO8601), team member assignment, created_at timestamp

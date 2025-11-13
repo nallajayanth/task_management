@@ -1,11 +1,9 @@
 import 'package:flutter/material.dart';
-import 'package:flutter_bloc/flutter_bloc.dart';
 import '../../domain/entities/task_entity.dart';
-import '../../domain/entities/comment_entity.dart';
 import '../../data/datasources/supabase_remote_datasource.dart';
 import '../../core/services/supabase_service.dart';
-import '../blocs/auth_bloc.dart';
-import '../blocs/auth_state.dart';
+import '../../core/services/notification_service.dart';
+import '../../core/services/task_completion_service.dart';
 
 class TaskDetailPage extends StatefulWidget {
   final TaskEntity task;
@@ -22,12 +20,9 @@ class TaskDetailPage extends StatefulWidget {
 class _TaskDetailPageState extends State<TaskDetailPage> {
   late TextEditingController _titleController;
   late TextEditingController _descriptionController;
-  late TextEditingController _commentController;
   late TaskEntity _currentTask;
-  List<CommentEntity> _comments = [];
   bool _isEditing = false;
   bool _isSaving = false;
-  bool _isLoadingComments = false;
 
   @override
   void initState() {
@@ -35,42 +30,17 @@ class _TaskDetailPageState extends State<TaskDetailPage> {
     _currentTask = widget.task;
     _titleController = TextEditingController(text: _currentTask.title);
     _descriptionController = TextEditingController(text: _currentTask.description);
-    _commentController = TextEditingController();
     // Comments feature disabled - table not available
-    // _loadComments();
   }
 
   @override
   void dispose() {
     _titleController.dispose();
     _descriptionController.dispose();
-    _commentController.dispose();
     super.dispose();
   }
 
-  Future<void> _loadComments() async {
-    if (!mounted) return;
-    setState(() => _isLoadingComments = true);
-    try {
-      final remoteDataSource = SupabaseRemoteDataSource(
-        supabaseService: SupabaseService(),
-      );
-      final comments = await remoteDataSource.fetchComments(_currentTask.id);
-      if (mounted) {
-        setState(() => _comments = comments);
-      }
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Failed to load comments: $e')),
-        );
-      }
-    } finally {
-      if (mounted) {
-        setState(() => _isLoadingComments = false);
-      }
-    }
-  }
+  // Comments feature disabled - table not available in Supabase
 
   Future<void> _saveTask() async {
     if (_titleController.text.isEmpty) {
@@ -82,15 +52,31 @@ class _TaskDetailPageState extends State<TaskDetailPage> {
 
     setState(() => _isSaving = true);
     try {
+      // Use current task state instead of recreating from controllers
+      // This preserves the completed status and other fields
       final updatedTask = _currentTask.copyWith(
-        title: _titleController.text,
-        description: _descriptionController.text,
+        title: _titleController.text.isNotEmpty ? _titleController.text : _currentTask.title,
+        description: _descriptionController.text.isNotEmpty ? _descriptionController.text : _currentTask.description,
       );
 
       final remoteDataSource = SupabaseRemoteDataSource(
         supabaseService: SupabaseService(),
       );
       await remoteDataSource.updateTask(updatedTask);
+
+      // Schedule notification if due date exists and task is not completed
+      if (updatedTask.dueDate != null && !updatedTask.completed) {
+        try {
+          final taskId = int.tryParse(updatedTask.id) ?? 0;
+          await NotificationService().scheduleTaskNotification(
+            taskId: taskId,
+            taskTitle: updatedTask.title,
+            dueDate: updatedTask.dueDate!,
+          );
+        } catch (e) {
+          print('❌ Error scheduling notification: $e');
+        }
+      }
 
       setState(() {
         _currentTask = updatedTask;
@@ -115,74 +101,7 @@ class _TaskDetailPageState extends State<TaskDetailPage> {
     }
   }
 
-  Future<void> _addComment() async {
-    if (_commentController.text.trim().isEmpty) {
-      return;
-    }
-
-    try {
-      String userId = 'unknown';
-      String userName = 'Current User';
-      
-      final authState = context.read<AuthBloc>().state;
-      if (authState is AuthAuthenticated) {
-        userId = authState.user.id;
-        userName = authState.user.name;
-      }
-
-      final newComment = CommentEntity(
-        id: DateTime.now().millisecondsSinceEpoch.toString(),
-        taskId: _currentTask.id,
-        userId: userId,
-        content: _commentController.text.trim(),
-        createdAt: DateTime.now(),
-        updatedAt: DateTime.now(),
-        userName: userName,
-      );
-
-      final remoteDataSource = SupabaseRemoteDataSource(
-        supabaseService: SupabaseService(),
-      );
-      await remoteDataSource.createComment(newComment);
-
-      _commentController.clear();
-      if (mounted) {
-        // await _loadComments();  // Comments feature disabled
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Comment added successfully')),
-        );
-      }
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Failed to add comment: $e')),
-        );
-      }
-    }
-  }
-
-  Future<void> _deleteComment(String commentId) async {
-    try {
-      final remoteDataSource = SupabaseRemoteDataSource(
-        supabaseService: SupabaseService(),
-      );
-      await remoteDataSource.deleteComment(commentId);
-
-      if (mounted) {
-        // await _loadComments();  // Comments feature disabled
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Comment deleted')),
-        );
-      }
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Failed to delete comment: $e')),
-        );
-      }
-    }
-  }
-
+  // Comments feature disabled - methods removed
   Future<void> _deleteTask() async {
     final confirmed = await showDialog<bool>(
       context: context,
@@ -325,18 +244,27 @@ class _TaskDetailPageState extends State<TaskDetailPage> {
           const SizedBox(height: 12),
           Row(
             children: [
-              _buildPriorityBadge(),
-              const SizedBox(width: 8),
-              _buildCategoryBadge(),
               const Spacer(),
               GestureDetector(
-                onTap: () {
+                onTap: () async {
+                  final completionService = TaskCompletionService();
+                  final newStatus = await completionService.toggleTaskCompletion(_currentTask.id);
+                  
                   setState(() {
                     _currentTask = _currentTask.copyWith(
-                      completed: !_currentTask.completed,
+                      completed: newStatus,
                     );
                   });
-                  _saveTask();
+                  
+                  // Show feedback
+                  if (mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text(newStatus ? 'Task completed ✓' : 'Task marked incomplete'),
+                        duration: const Duration(seconds: 1),
+                      ),
+                    );
+                  }
                 },
                 child: Container(
                   padding: const EdgeInsets.all(8),
@@ -389,11 +317,11 @@ class _TaskDetailPageState extends State<TaskDetailPage> {
             style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
           ),
           const SizedBox(height: 12),
-          _buildDetailRow('Due Date', _formatDate(_currentTask.dueDate)),
+          _buildDetailRow('Due Date', _currentTask.dueDate != null ? _currentTask.dueDate.toString().split(' ')[0] : 'Not set'),
           _buildDetailRow('Assigned To', _currentTask.assignedTo ?? 'Unassigned'),
           _buildDetailRow('Status', _currentTask.completed ? 'Completed' : 'In Progress'),
           if (!_isEditing)
-            _buildDetailRow('Created', _formatDate(_currentTask.createdAt)),
+            _buildDetailRow('Created', _currentTask.createdAt.toString().split(' ')[0]),
         ],
       ),
     );
@@ -418,6 +346,8 @@ class _TaskDetailPageState extends State<TaskDetailPage> {
     );
   }
 
+  // Comments UI disabled - table not available
+  /*
   Widget _buildCommentsSection() {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -612,4 +542,5 @@ class _TaskDetailPageState extends State<TaskDetailPage> {
       ),
     );
   }
+  */
 }

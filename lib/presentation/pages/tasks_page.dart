@@ -6,7 +6,10 @@ import '../blocs/auth_state.dart';
 import '../../domain/entities/task_entity.dart';
 import '../../data/datasources/supabase_remote_datasource.dart';
 import '../../core/services/supabase_service.dart';
+import '../../core/services/notification_service.dart';
+import '../../core/services/task_completion_service.dart';
 import 'task_detail_page.dart';
+import 'biometric_settings_page.dart';
 
 class TasksPage extends StatefulWidget {
   const TasksPage({Key? key}) : super(key: key);
@@ -35,11 +38,14 @@ class _TasksPageState extends State<TasksPage> {
     {'name': 'Sarah Davis', 'isOnline': false, 'color': Colors.red},
   ];
 
+  late TaskCompletionService _completionService;
+
   @override
   void initState() {
     super.initState();
     // Initialize Supabase datasource
     _datasource = SupabaseRemoteDataSource(supabaseService: SupabaseService());
+    _completionService = TaskCompletionService();
     _loadTasks();
   }
 
@@ -49,8 +55,14 @@ class _TasksPageState extends State<TasksPage> {
       final tasks = await _datasource.fetchTasks();
       print('✅ [TasksPage] Successfully fetched ${tasks.length} tasks from Supabase');
       
+      // Apply completion status from local storage
+      final tasksWithCompletion = tasks.map((task) {
+        final isCompleted = _completionService.isTaskCompleted(task.id);
+        return task.copyWith(completed: isCompleted);
+      }).toList();
+      
       setState(() {
-        _allTasks = tasks;
+        _allTasks = tasksWithCompletion;
         _displayedItems = _itemsPerPage.clamp(0, _allTasks.length);
         _isLoading = false;
       });
@@ -91,6 +103,9 @@ class _TasksPageState extends State<TasksPage> {
     // Filter by search
     if (_searchController.text.isNotEmpty) {
       filtered = filtered
+
+
+
           .where((t) => t.title.toLowerCase().contains(
               _searchController.text.toLowerCase()))
           .toList();
@@ -151,8 +166,11 @@ class _TasksPageState extends State<TasksPage> {
               if (value == 'logout') {
                 context.read<AuthBloc>().add(const AuthLogoutRequested());
               } else if (value == 'settings') {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('Settings coming soon')),
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (context) => const BiometricSettingsPage(),
+                  ),
                 );
               } else if (value == 'profile') {
                 _showProfileDialog();
@@ -432,14 +450,32 @@ class _TasksPageState extends State<TasksPage> {
                     value: task.completed,
                     onChanged: (value) async {
                       try {
-                        final updatedTask = task.copyWith(completed: value ?? false);
+                        final isCompleted = value ?? false;
+                        
+                        // Update both Supabase and local completion service
+                        final updatedTask = task.copyWith(completed: isCompleted);
                         await _datasource.updateTask(updatedTask);
-                        await _loadTasks();
+                        
+                        // Update local completion tracking
+                        if (isCompleted) {
+                          await _completionService.markTaskCompleted(task.id);
+                        } else {
+                          await _completionService.markTaskIncomplete(task.id);
+                        }
+                        
+                        // Update UI
+                        setState(() {
+                          final index = _allTasks.indexWhere((t) => t.id == task.id);
+                          if (index >= 0) {
+                            _allTasks[index] = updatedTask;
+                          }
+                        });
+                        
                         if (mounted) {
                           ScaffoldMessenger.of(context).showSnackBar(
                             SnackBar(
                               content: Text(
-                                value == true ? 'Task completed!' : 'Task marked as incomplete',
+                                isCompleted ? 'Task completed! ✓' : 'Task marked as incomplete',
                               ),
                               duration: const Duration(milliseconds: 1500),
                             ),
@@ -545,22 +581,7 @@ class _TasksPageState extends State<TasksPage> {
                       if (value == 'edit') {
                         _showCreateTaskDialog(task: task, index: index);
                       } else if (value == 'delete') {
-                        setState(() {
-                          _allTasks.removeAt(index);
-                        });
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(
-                            content: const Text('Task deleted'),
-                            action: SnackBarAction(
-                              label: 'Undo',
-                              onPressed: () {
-                                setState(() {
-                                  _allTasks.insert(index, task);
-                                });
-                              },
-                            ),
-                          ),
-                        );
+                        _deleteTask(task, index);
                       }
                     },
                   ),
@@ -869,6 +890,48 @@ class _TasksPageState extends State<TasksPage> {
     });
   }
 
+  Future<void> _deleteTask(TaskEntity task, int index) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Delete Task?'),
+        content: const Text('This action cannot be undone.'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Delete', style: TextStyle(color: Colors.red)),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed != true) return;
+
+    try {
+      await _datasource.deleteTask(task.id);
+      
+      if (mounted) {
+        setState(() {
+          _allTasks.removeAt(index);
+        });
+        await _loadTasks();
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Task deleted')),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Failed to delete task: $e')),
+        );
+      }
+    }
+  }
+
   void _showCreateTaskDialog({TaskEntity? task, int? index}) {
     final titleController = TextEditingController(text: task?.title ?? '');
     final descController = TextEditingController(text: task?.description ?? '');
@@ -1084,6 +1147,21 @@ class _TasksPageState extends State<TasksPage> {
 
                     try {
                       await _datasource.createTask(newTask);
+                      
+                      // Schedule notification for due date
+                      try {
+                        if (newTask.dueDate != null) {
+                          final taskId = int.tryParse(newTask.id) ?? 0;
+                          await NotificationService().scheduleTaskNotification(
+                            taskId: taskId,
+                            taskTitle: newTask.title,
+                            dueDate: newTask.dueDate!,
+                          );
+                        }
+                      } catch (e) {
+                        print('❌ Error scheduling notification: $e');
+                      }
+                      
                       await _loadTasks();
                       
                       if (mounted) {

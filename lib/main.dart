@@ -7,6 +7,8 @@ import 'core/theme/app_theme.dart';
 import 'core/constants/app_constants.dart';
 import 'core/config/supabase_config.dart';
 import 'core/services/supabase_service.dart';
+import 'core/services/notification_service.dart';
+import 'core/services/task_completion_service.dart';
 import 'data/datasources/auth_local_datasource.dart';
 import 'data/datasources/auth_remote_datasource.dart';
 import 'data/datasources/task_local_datasource.dart';
@@ -24,8 +26,15 @@ import 'presentation/pages/tasks_page.dart';
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   
-  // Initialize Hive for local storage
+  // Initialize Hive for local storage (MUST be first)
   await Hive.initFlutter();
+  
+  // Initialize notifications
+  await NotificationService().init();
+  
+  // Initialize task completion service
+  final completionService = TaskCompletionService();
+  await completionService.init();
   
   // Clean up old Hive data if it exists
   try {

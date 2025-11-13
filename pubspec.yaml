@@ -48,6 +48,7 @@ dependencies:
 
   # Security & Storage
   flutter_secure_storage: ^8.0.0
+  local_auth: ^2.1.5
   hive: ^2.2.3
   hive_flutter: ^1.1.0
 
@@ -67,6 +68,10 @@ dependencies:
 
   # Date/Time
   table_calendar: ^3.0.9
+
+  # Notifications
+  flutter_local_notifications: ^17.0.0
+  timezone: ^0.9.1
 
 dev_dependencies:
   flutter_test:

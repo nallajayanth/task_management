@@ -3,6 +3,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import '../blocs/auth_bloc.dart';
 import '../blocs/auth_event.dart';
 import '../blocs/auth_state.dart';
+import '../../core/services/biometric_service.dart';
 
 class LoginPage extends StatefulWidget {
   const LoginPage({Key? key}) : super(key: key);
@@ -15,12 +16,30 @@ class _LoginPageState extends State<LoginPage> {
   late TextEditingController _emailController;
   late TextEditingController _passwordController;
   bool _obscurePassword = true;
+  bool _isBiometricAvailable = false;
+  bool _rememberMe = false;
+  final BiometricService _biometricService = BiometricService();
 
   @override
   void initState() {
     super.initState();
     _emailController = TextEditingController();
     _passwordController = TextEditingController();
+    _initializeBiometric();
+  }
+
+  Future<void> _initializeBiometric() async {
+    try {
+      final isAvailable = await _biometricService.isBiometricAvailable();
+      
+      if (mounted) {
+        setState(() {
+          _isBiometricAvailable = isAvailable;
+        });
+      }
+    } catch (e) {
+      // Biometric not available
+    }
   }
 
   void _handleLogin() {
@@ -31,12 +50,120 @@ class _LoginPageState extends State<LoginPage> {
       return;
     }
 
+    if (_rememberMe) {
+      _saveBiometricCredentials();
+    }
+
     context.read<AuthBloc>().add(
           AuthLoginRequested(
             email: _emailController.text,
             password: _passwordController.text,
           ),
         );
+  }
+
+  Future<void> _handleBiometricLogin() async {
+    try {
+      print('🔐 Starting biometric authentication...');
+      final isAuthenticated = await _biometricService.authenticate();
+      print('🔐 Biometric auth result: $isAuthenticated');
+      
+      if (!isAuthenticated || !mounted) {
+        print('❌ Biometric authentication failed or context not mounted');
+        return;
+      }
+      
+      final credentials = await _biometricService.getBiometricCredentials();
+      print('🔐 Retrieved credentials: ${credentials != null ? "found" : "not found"}');
+      
+      if (credentials != null && credentials.containsKey('email') && credentials.containsKey('password')) {
+        final email = credentials['email'] ?? '';
+        final password = credentials['password'] ?? '';
+        
+        if (email.isEmpty || password.isEmpty) {
+          print('❌ Credentials are empty');
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(content: Text('Saved credentials are incomplete.')),
+            );
+          }
+          return;
+        }
+        
+        print('🔐 Credentials retrieved, attempting login with email: $email');
+        
+        _emailController.text = email;
+        _passwordController.text = password;
+        
+        // Trigger login
+        if (mounted) {
+          context.read<AuthBloc>().add(
+                AuthLoginRequested(
+                  email: email,
+                  password: password,
+                ),
+              );
+        }
+      } else {
+        print('❌ Credentials not found or incomplete');
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Saved credentials not found. Please login manually first.')),
+          );
+        }
+      }
+    } catch (e) {
+      print('❌ Biometric error: $e');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Biometric authentication failed: $e')),
+        );
+      }
+    }
+  }
+
+  Future<void> _saveBiometricCredentials() async {
+    try {
+      await _biometricService.saveBiometricCredentials(
+        email: _emailController.text,
+        password: _passwordController.text,
+      );
+      
+      if (mounted) {
+        setState(() {
+          _isBiometricAvailable = true;
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Failed to save biometric: $e')),
+        );
+      }
+    }
+  }
+
+  Future<void> _removeBiometric() async {
+    try {
+      await _biometricService.disableBiometric();
+      
+      if (mounted) {
+        setState(() {
+          _isBiometricAvailable = false;
+          _rememberMe = false;
+        });
+        
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Biometric authentication disabled')),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Failed to disable biometric: $e')),
+        );
+      }
+    }
   }
 
   @override
@@ -141,6 +268,85 @@ class _LoginPageState extends State<LoginPage> {
                       ),
                     ),
                   ),
+                  const SizedBox(height: 16),
+
+                  // Remember me & Biometric toggle
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Row(
+                        children: [
+                          Checkbox(
+                            value: _rememberMe,
+                            onChanged: (value) {
+                              setState(() {
+                                _rememberMe = value ?? false;
+                              });
+                            },
+                          ),
+                          const Text('Remember me'),
+                        ],
+                      ),
+                      if (_isBiometricAvailable)
+                        FutureBuilder<bool>(
+                          future: _biometricService.isBiometricEnabled(),
+                          builder: (context, snapshot) {
+                            final isEnabled = snapshot.data ?? false;
+                            return Tooltip(
+                              message: isEnabled
+                                  ? 'Disable biometric login'
+                                  : 'Enable biometric login',
+                              child: GestureDetector(
+                                onTap: isEnabled
+                                    ? _removeBiometric
+                                    : () async {
+                                        if (_emailController.text.isEmpty ||
+                                            _passwordController.text.isEmpty) {
+                                          ScaffoldMessenger.of(context)
+                                              .showSnackBar(
+                                            const SnackBar(
+                                              content: Text(
+                                                'Please enter email and password first',
+                                              ),
+                                            ),
+                                          );
+                                        } else {
+                                          // Enable biometric immediately
+                                          try {
+                                            await _saveBiometricCredentials();
+                                            if (mounted) {
+                                              setState(() {
+                                                _rememberMe = true;
+                                              });
+                                              ScaffoldMessenger.of(context).showSnackBar(
+                                                const SnackBar(
+                                                  content: Text('Biometric enabled successfully'),
+                                                ),
+                                              );
+                                            }
+                                          } catch (e) {
+                                            if (mounted) {
+                                              ScaffoldMessenger.of(context).showSnackBar(
+                                                SnackBar(
+                                                  content: Text('Failed to enable biometric: $e'),
+                                                ),
+                                              );
+                                            }
+                                          }
+                                        }
+                                      },
+                                child: Icon(
+                                  Icons.fingerprint,
+                                  color: isEnabled
+                                      ? const Color(0xFF6366F1)
+                                      : Colors.grey,
+                                ),
+                              ),
+                            );
+                          },
+                        ),
+                    ],
+                  ),
                   const SizedBox(height: 24),
 
                   // Login button
@@ -180,6 +386,44 @@ class _LoginPageState extends State<LoginPage> {
                       );
                     },
                   ),
+
+                  const SizedBox(height: 16),
+
+                  // Biometric login button (if available)
+                  if (_isBiometricAvailable)
+                    BlocBuilder<AuthBloc, AuthState>(
+                      builder: (context, state) {
+                        return SizedBox(
+                          width: double.infinity,
+                          height: 54,
+                          child: FutureBuilder<bool>(
+                            future: _biometricService.isBiometricEnabled(),
+                            builder: (context, snapshot) {
+                              final isEnabled = snapshot.data ?? false;
+                              return OutlinedButton.icon(
+                                onPressed: isEnabled && state is! AuthLoading
+                                    ? _handleBiometricLogin
+                                    : null,
+                                icon: const Icon(Icons.fingerprint),
+                                label: Text(isEnabled
+                                    ? 'Use Biometric'
+                                    : 'Enable Biometric'),
+                                style: OutlinedButton.styleFrom(
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(12),
+                                  ),
+                                  side: BorderSide(
+                                    color: isEnabled
+                                        ? const Color(0xFF6366F1)
+                                        : Colors.grey,
+                                  ),
+                                ),
+                              );
+                            },
+                          ),
+                        );
+                      },
+                    ),
 
                   const SizedBox(height: 24),
 
